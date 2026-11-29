@@ -547,9 +547,16 @@ install_deps() {
 
     if command -v pacman >/dev/null 2>&1; then
         local packages=(base-devel pkgconf qt6-base qt6-multimedia sqlite qtermwidget
-            utf8proc gstreamer gst-plugins-base gst-plugins-good
+            gstreamer gst-plugins-base gst-plugins-good
             gst-plugins-bad gst-plugins-ugly gst-plugin-pipewire
             udisks2 util-linux ffmpeg zig)
+        # Upstream Arch calls this package utf8proc, but some Arch-derived
+        # distributions (for example Featherlite) package it as libutf8proc.
+        if pacman -Si utf8proc >/dev/null 2>&1; then
+            packages+=(utf8proc)
+        elif pacman -Si libutf8proc >/dev/null 2>&1; then
+            packages+=(libutf8proc)
+        fi
         printf 'Detected pacman. Installing: %s\n' "${packages[*]}"
         confirm_install pacman
         run_priv pacman -S --needed --noconfirm "${packages[@]}"

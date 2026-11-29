@@ -257,9 +257,13 @@ sudo apt install build-essential pkg-config qt6-base-dev qt6-multimedia-dev \
 On Arch Linux:
 
 ```bash
-sudo pacman -S qt6-base qt6-multimedia sqlite qtermwidget utf8proc ffmpeg \
+sudo pacman -S qt6-base qt6-multimedia sqlite qtermwidget ffmpeg \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
   gst-plugins-ugly gst-plugin-pipewire udisks2 util-linux
+# Arch names this package utf8proc; some derivatives (for example
+# Featherlite) name it libutf8proc instead. Install whichever exists:
+sudo pacman -S utf8proc        # Arch
+# sudo pacman -S libutf8proc   # Featherlite and similar
 ```
 
 On Devario:
