@@ -1855,7 +1855,7 @@ fn createPane(tab: *Tab, initial_path: []const u8) *Pane {
 
     const list = QListView.new(container);
     list.setUniformItemSizes(true);
-    list.setSelectionBehavior(qabstractitemview_enums.SelectionBehavior.SelectItems);
+    list.setSelectionBehavior(qabstractitemview_enums.SelectionBehavior.SelectRows);
     list.setSelectionMode(qabstractitemview_enums.SelectionMode.ExtendedSelection);
     list.setDragEnabled(true);
     list.setAcceptDrops(true);
@@ -5254,10 +5254,13 @@ fn openViewContextMenu(pane: *Pane, index: QModelIndex, global: QPoint) void {
 
 fn setContextSelection(pane: *Pane, index: QModelIndex) void {
     if (index.isValid()) {
-        // SelectRows marks the row, but `isSelected` is column-sensitive when
-        // the click lands on Size/Kind/Modified. Check the row so a right-click
-        // on any column keeps an existing multi-selection intact.
-        if (!pane.selection.isRowSelected(index.row())) {
+        // Both views select whole rows, but a selection can still cover only
+        // the clicked model column (for example after a view-mode switch).
+        // Check the clicked cell as a fallback so a right-click never drops
+        // the rest of a multi-selection.
+        if (!pane.selection.isRowSelected(index.row()) and
+            !pane.selection.isSelected(index))
+        {
             pane.selection.select(
                 index,
                 qitemselectionmodel_enums.SelectionFlag.ClearAndSelect |
