@@ -13,6 +13,7 @@ const std = @import("std");
 const qt6 = @import("libqt6zig");
 
 const local_model = @import("local_model.zig");
+const temp_dir = @import("../core/temp_dir.zig");
 
 const QAudioOutput = qt6.QAudioOutput;
 const QLabel = qt6.QLabel;
@@ -55,6 +56,7 @@ const VideoJob = struct {
 /// Live QProcess pointers mapped to their job, so the finished/error
 /// callbacks can find the Zig state (same pattern as local_model's registry).
 var video_jobs: std.AutoHashMapUnmanaged(usize, *VideoJob) = .empty;
+var preview_thumb_serial: u64 = 0;
 
 pub const PreviewPanel = struct {
     gpa: std.mem.Allocator,
@@ -74,6 +76,7 @@ pub const PreviewPanel = struct {
     hover_timer: QTimer = undefined,
     hover_enabled: bool = true,
     hover_seconds: i32 = 4,
+    temp_dir: ?temp_dir.TempDir = null,
 
     video_widget: ?QVideoWidget = null,
     video_player: ?QMediaPlayer = null,
@@ -110,6 +113,8 @@ pub const PreviewPanel = struct {
         self.hover_timer = QTimer.new2(self.container);
         self.hover_timer.setSingleShot(true);
         self.hover_timer.onTimeout(onHoverTimer);
+
+        self.temp_dir = temp_dir.TempDir.create(gpa, io) catch null;
 
         return self;
     }
@@ -211,12 +216,17 @@ pub const PreviewPanel = struct {
         }
         for (keys.items) |key| {
             const job = video_jobs.get(key) orelse continue;
+            const proc = job.proc;
             _ = video_jobs.remove(key);
-            job.proc.kill();
+            proc.kill();
             freeJob(self.gpa, self.io, job);
-            job.proc.delete();
+            proc.delete();
         }
         video_jobs.deinit(self.gpa);
+        if (self.temp_dir) |*dir| {
+            dir.deinit(self.gpa, self.io);
+            self.temp_dir = null;
+        }
     }
 
     fn renderSelected(self: *PreviewPanel) void {
@@ -315,11 +325,20 @@ pub const PreviewPanel = struct {
         self.image_label.setText("Loading video preview…");
         self.showImageLabel();
 
+        const temp = self.temp_dir orelse {
+            self.showOther(name, size);
+            return;
+        };
+        const serial = preview_thumb_serial;
+        preview_thumb_serial +%= 1;
         const tmp = std.fmt.allocPrint(
             self.gpa,
-            "/tmp/ligma-preview-{d}-{d}.png",
-            .{ std.os.linux.getpid(), self.seq },
-        ) catch return;
+            "{s}/preview-{d}.png",
+            .{ temp.path, serial },
+        ) catch {
+            self.showOther(name, size);
+            return;
+        };
         const path_copy = self.gpa.dupe(u8, path) catch {
             self.gpa.free(tmp);
             return;

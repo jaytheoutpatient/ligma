@@ -197,6 +197,7 @@ The schema uses SQLite FTS5 external-content tables (`files`, `files_fts`, and a
 - Copy, cut, paste, rename, new folder, move to trash, restore, permanent delete, and empty Trash run on a background worker thread. The UI stays responsive and shows progress in the status bar.
 - `Escape` cancels the running operation. Partial output from the current item is removed; items that already finished remain and are still undoable.
 - Copy and move never overwrite an existing name. Collisions become `name (1).ext`, `name (2).ext`, and so on.
+- Renaming never replaces an existing item; the operation reports that the name already exists and leaves both items untouched.
 - Moves use `rename(2)` when possible and fall back to copy-plus-delete across devices.
 - Trash uses `$XDG_DATA_HOME/Trash`, falling back to `~/.local/share/Trash`, and writes freedesktop.org `.trashinfo` metadata. `Ctrl+Z` restores a just-trashed item and removes its metadata.
 - The **Trash** place lists items from `Trash/files` with their original location and deletion date. Double-click or press Enter to restore the selection; right-click for *Restore*, *Delete Permanently*, or *Empty Trash…*. Restore recreates the original path, uses `name (1).ext` when something already exists there, and fails without deleting the item when the original parent folder is gone.

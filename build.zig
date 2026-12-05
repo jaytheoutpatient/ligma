@@ -238,6 +238,7 @@ const qt_libraries = [_][]const u8{
     "qstandardpaths",
     "qstatusbar",
     "qstorageinfo",
+    "qtabbar",
     "qtabwidget",
     "qtimer",
     "qtreeview",

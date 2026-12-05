@@ -415,13 +415,20 @@ pub const Job = struct {
     }
 
     pub fn progress(self: *Job) Progress {
+        const state: State = @fromBackingInt(@intCast(self.state.load(.acquire)));
         return .{
-            .state = @fromBackingInt(@intCast(self.state.load(.acquire))),
+            .state = state,
             .items = self.items_done.load(.acquire),
             .entries = self.entries_done.load(.acquire),
             .bytes = self.bytes_done.load(.acquire),
             .failures = self.failures.load(.acquire),
-            .error_message = self.error_buffer[0..self.error_len],
+            // The worker writes this buffer while the job is running. Only
+            // expose it after the release-store of a terminal state has made
+            // those writes visible; otherwise the UI would race with them.
+            .error_message = if (state == .pending or state == .running)
+                ""
+            else
+                self.error_buffer[0..self.error_len],
         };
     }
 
@@ -753,7 +760,7 @@ pub const Job = struct {
             return error.DestinationInsideSource;
         }
 
-        try self.movePath(source, dest);
+        try self.renamePath(source, dest);
         try self.addUndo(.{ .move = .{
             .from = try self.gpa.dupe(u8, source),
             .to = try self.gpa.dupe(u8, dest),
@@ -810,6 +817,27 @@ pub const Job = struct {
                 }
             },
         }
+    }
+
+    /// Rename without replacing an existing destination. On case-insensitive
+    /// filesystems a case-only rename resolves to the source inode, so that
+    /// specific collision is allowed through the ordinary rename call.
+    fn renamePath(self: *Job, source: []const u8, dest: []const u8) !void {
+        std.Io.Dir.renamePreserve(.cwd(), source, .cwd(), dest, self.io) catch |err| switch (err) {
+            error.OperationUnsupported => {
+                if (pathExists(self.io, dest)) return error.PathAlreadyExists;
+                return std.Io.Dir.renameAbsolute(source, dest, self.io);
+            },
+            error.PathAlreadyExists => {
+                const source_stat = statPath(self.io, source) catch return err;
+                const dest_stat = statPath(self.io, dest) catch return err;
+                if (source_stat.inode == dest_stat.inode) {
+                    return std.Io.Dir.renameAbsolute(source, dest, self.io);
+                }
+                return err;
+            },
+            else => return err,
+        };
     }
 
     fn movePath(self: *Job, source: []const u8, dest: []const u8) !void {
@@ -1371,4 +1399,37 @@ test "trash info deletion date is UTC" {
         "2021-06-05T20:28:26",
         &formatDeletionDate(1622924906),
     );
+}
+
+test "rename does not replace an existing destination" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "source.txt", .data = "SOURCE" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "target.txt", .data = "TARGET" });
+
+    var root_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root_len = try tmp.dir.realPath(io, &root_buffer);
+    const root = root_buffer[0..root_len];
+    const source = try std.fs.path.join(gpa, &.{ root, "source.txt" });
+    defer gpa.free(source);
+    const target = try std.fs.path.join(gpa, &.{ root, "target.txt" });
+    defer gpa.free(target);
+
+    var job: Job = .{ .gpa = gpa, .io = io, .kind = .rename };
+    try std.testing.expectError(error.PathAlreadyExists, job.renamePath(source, target));
+
+    const target_data = try tmp.dir.readFileAlloc(io, "target.txt", gpa, std.Io.Limit.limited(16));
+    defer gpa.free(target_data);
+    try std.testing.expectEqualStrings("TARGET", target_data);
+
+    const renamed = try std.fs.path.join(gpa, &.{ root, "renamed.txt" });
+    defer gpa.free(renamed);
+    try job.renamePath(source, renamed);
+
+    const renamed_data = try tmp.dir.readFileAlloc(io, "renamed.txt", gpa, std.Io.Limit.limited(16));
+    defer gpa.free(renamed_data);
+    try std.testing.expectEqualStrings("SOURCE", renamed_data);
 }

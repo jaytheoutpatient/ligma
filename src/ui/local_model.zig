@@ -2,6 +2,7 @@ const std = @import("std");
 const qt6 = @import("libqt6zig");
 
 const file_ops = @import("../core/file_ops.zig");
+const temp_dir = @import("../core/temp_dir.zig");
 const text_sort = @import("../core/text_sort.zig");
 
 const QAbstractItemModel = qt6.QAbstractItemModel;
@@ -64,6 +65,7 @@ pub const LocalModel = struct {
     video_pending: std.StringHashMapUnmanaged(void) = .empty,
     video_queue: std.ArrayList([]u8) = .empty,
     video_active: u8 = 0,
+    temp_dir: ?temp_dir.TempDir = null,
     thumbnail_policy: ThumbnailPolicy = .local,
     thumbnail_max_mib: i32 = 64,
     video_thumbnails: bool = true,
@@ -136,6 +138,9 @@ pub const LocalModel = struct {
         self.mime_db = QMimeDatabase.new();
         errdefer self.mime_db.delete();
 
+        self.temp_dir = temp_dir.TempDir.create(gpa, io) catch null;
+        errdefer if (self.temp_dir) |*dir| dir.deinit(gpa, io);
+
         try registry.put(registry_allocator, @intFromPtr(qt_model.ptr.?), self);
         errdefer _ = registry.remove(@intFromPtr(qt_model.ptr.?));
 
@@ -186,6 +191,10 @@ pub const LocalModel = struct {
         self.retired.deinit(self.gpa);
 
         self.cancelVideoThumbnails();
+        if (self.temp_dir) |*dir| {
+            dir.deinit(self.gpa, self.io);
+            self.temp_dir = null;
+        }
         self.clearEntries();
         var video_it = self.video_icons.iterator();
         while (video_it.next()) |item| {
@@ -580,6 +589,7 @@ pub const LocalModel = struct {
     }
 
     fn requestVideoThumbnail(self: *LocalModel, path: []const u8) void {
+        if (self.temp_dir == null) return;
         if (self.thumbnail_policy == .never or !self.video_thumbnails) return;
         if (self.video_icons.contains(path) or self.video_pending.contains(path)) return;
         // A folder full of clips should not queue unbounded background work.
@@ -608,10 +618,15 @@ pub const LocalModel = struct {
     fn pumpVideoThumbnails(self: *LocalModel) void {
         while (self.video_active < 1 and self.video_queue.items.len > 0) {
             const path = self.video_queue.orderedRemove(0);
+            const temp = self.temp_dir orelse {
+                self.completeVideoThumbnail(path);
+                self.gpa.free(path);
+                continue;
+            };
             const tmp = std.fmt.allocPrint(
                 self.gpa,
-                "/tmp/ligma-grid-thumb-{d}-{d}.png",
-                .{ std.os.linux.getpid(), thumb_serial },
+                "{s}/thumb-{d}.png",
+                .{ temp.path, thumb_serial },
             ) catch {
                 self.completeVideoThumbnail(path);
                 self.gpa.free(path);
@@ -678,10 +693,11 @@ pub const LocalModel = struct {
         }
         for (keys.items) |key| {
             const job = video_jobs.get(key) orelse continue;
+            const proc = job.proc;
             _ = video_jobs.remove(key);
-            job.proc.kill();
+            proc.kill();
             freeVideoThumbJob(self.gpa, self.io, job);
-            job.proc.delete();
+            proc.delete();
         }
         self.video_active = 0;
 

@@ -53,6 +53,7 @@ const QSplitter = qt6.QSplitter;
 const QStackedWidget = qt6.QStackedWidget;
 const QStandardPaths = qt6.QStandardPaths;
 const QStatusBar = qt6.QStatusBar;
+const QTabBar = qt6.QTabBar;
 const QTabWidget = qt6.QTabWidget;
 const QTimer = qt6.QTimer;
 const QTreeView = qt6.QTreeView;
@@ -259,7 +260,6 @@ const App = struct {
     file_restore_action: QAction,
     file_empty_trash_action: QAction,
     file_delete_action: QAction,
-    context_pane: ?*Pane = null,
     context_place_row: i32 = -1,
     // Folder for the "Open in Terminal" action, captured when the context
     // menu opens so it follows the clicked row rather than the selection.
@@ -865,6 +865,7 @@ pub fn run(init: std.process.Init, qapp: QApplication) !void {
     player_dock.onVisibilityChanged(onPlayerVisibilityChanged);
     tabs.onCurrentChanged(onTabChanged);
     tabs.onTabCloseRequested(onTabCloseRequested);
+    tabs.tabBar().onTabMoved(onTabBarMoved);
     main_splitter.onSplitterMoved(onSplitterMoved);
     qapp.onFocusChanged(onFocusChanged);
     search_list.onItemActivated(onSearchActivated);
@@ -940,7 +941,10 @@ fn saveSession() void {
     var buffer: [32 * 1024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     writer.print("{d}\n", .{app.tabs.currentIndex()}) catch return;
-    for (app.tabs_list.items) |tab| {
+    var tab_position: i32 = 0;
+    const tab_count = app.tabs.count();
+    while (tab_position < tab_count) : (tab_position += 1) {
+        const tab = tabForIndex(tab_position) orelse continue;
         const pane = tab.panes[tab.active] orelse tab.panes[0] orelse continue;
         const current = pane.model.currentPath() orelse continue;
         if (current.len == 0 or current[0] != '/') continue;
@@ -1959,14 +1963,16 @@ fn destroyPaneData(pane: *Pane) void {
 
 fn closeTab(index: i32) void {
     if (index < 0) return;
-    const pos: usize = @intCast(index);
-    if (pos >= app.tabs_list.items.len) return;
-
-    const tab = app.tabs_list.items[pos];
+    const tab = tabForIndex(index) orelse return;
 
     app.tabs_updating = true;
     app.tabs.removeTab(index);
-    _ = app.tabs_list.orderedRemove(pos);
+    for (app.tabs_list.items, 0..) |item, position| {
+        if (item == tab) {
+            _ = app.tabs_list.orderedRemove(position);
+            break;
+        }
+    }
     app.tabs_updating = false;
 
     for (tab.panes) |maybe_pane| {
@@ -2034,12 +2040,20 @@ fn focusOtherPane() void {
     }
 }
 
+/// Resolve the QTabWidget's visual index to the Tab it currently displays.
+/// This stays correct even while Qt is moving pages around during a tab drag.
+fn tabForIndex(index: i32) ?*Tab {
+    if (index < 0 or index >= app.tabs.count()) return null;
+    const widget = app.tabs.widget(index);
+    const widget_address = @intFromPtr(widget.ptr orelse return null);
+    for (app.tabs_list.items) |tab| {
+        if (@intFromPtr(tab.splitter.ptr orelse continue) == widget_address) return tab;
+    }
+    return null;
+}
+
 fn activeTab() ?*Tab {
-    const index = app.tabs.currentIndex();
-    if (index < 0) return null;
-    const pos: usize = @intCast(index);
-    if (pos >= app.tabs_list.items.len) return null;
-    return app.tabs_list.items[pos];
+    return tabForIndex(app.tabs.currentIndex());
 }
 
 fn activePane() ?*Pane {
@@ -2048,10 +2062,38 @@ fn activePane() ?*Pane {
 }
 
 fn tabIndex(tab: *Tab) i32 {
-    for (app.tabs_list.items, 0..) |item, index| {
-        if (item == tab) return @intCast(index);
+    return app.tabs.indexOf(tab.splitter);
+}
+
+/// QTabWidget reorders its pages internally after a tab drag; mirror that
+/// order in `tabs_list` so index-based bookkeeping stays consistent.
+fn onTabBarMoved(_: QTabBar, from: i32, to: i32) callconv(.c) void {
+    if (from < 0 or to < 0) return;
+    const from_pos: usize = @intCast(from);
+    const to_pos: usize = @intCast(to);
+    if (from_pos >= app.tabs_list.items.len or to_pos >= app.tabs_list.items.len) return;
+    if (from_pos == to_pos) return;
+
+    const tab = app.tabs_list.items[from_pos];
+    if (from_pos < to_pos) {
+        var position = from_pos;
+        while (position < to_pos) : (position += 1) {
+            app.tabs_list.items[position] = app.tabs_list.items[position + 1];
+        }
+    } else {
+        var position = from_pos;
+        while (position > to_pos) : (position -= 1) {
+            app.tabs_list.items[position] = app.tabs_list.items[position - 1];
+        }
     }
-    return -1;
+    app.tabs_list.items[to_pos] = tab;
+
+    // The moved page may have become the current tab; make sure the active
+    // pane and tab title follow the page that is actually visible.
+    if (activeTab()) |current| {
+        const pane = current.panes[current.active] orelse current.panes[0] orelse return;
+        setActivePane(pane);
+    }
 }
 
 fn isActivePane(pane: *Pane) bool {
@@ -3612,7 +3654,7 @@ fn confirmPermanentDelete(title: []const u8, message: []const u8) bool {
 }
 
 fn onProperties(_: QAction) callconv(.c) void {
-    const pane = app.context_pane orelse activePane() orelse return;
+    const pane = activePane() orelse return;
 
     const rows = pane.selection.selectedRows(app.gpa);
     defer app.gpa.free(rows);
@@ -3980,6 +4022,10 @@ fn startSearch() void {
 
     const pane = activePane() orelse return;
     const root = pane.current_path orelse return;
+    if (file_ops.isTrashLocation(root)) {
+        showStatus("Search is not available in Trash — open a folder first", 3500);
+        return;
+    }
 
     cancelSearch();
     clearSearchResults();
@@ -4064,6 +4110,11 @@ fn onSearchTimer(_: QTimer) callconv(.c) void {
     if (job.isDone()) {
         app.search_timer.stop();
         job.join();
+        // The worker can append its last results between takeResults() above
+        // and isDone(). Drain once more now that the worker is joined.
+        var remaining = job.takeResults();
+        defer remaining.deinit(app.gpa);
+        appendSearchResults(remaining.items);
         job.deinit();
         app.search_job = null;
         showSearchFinished();
@@ -5181,8 +5232,10 @@ fn onListContextMenu(list: QListView, pos: QPoint) callconv(.c) void {
 }
 
 fn openViewContextMenu(pane: *Pane, index: QModelIndex, global: QPoint) void {
-    app.context_pane = pane;
-
+    // Context menus are opened only after `activateFromWidget`, so this pane
+    // is already the active pane. The menu actions therefore read activePane()
+    // instead of caching a pointer that could outlive the pane.
+    //
     // File actions operate on the clicked row, like every mainstream file
     // manager: right-clicking an unselected row selects it, while clicking a
     // row that is already part of a multi-selection keeps that selection.
@@ -5289,13 +5342,13 @@ fn onCtxOpenInTerminal(_: QAction) callconv(.c) void {
 }
 
 fn onCtxOpen(_: QAction) callconv(.c) void {
-    const pane = app.context_pane orelse return;
+    const pane = activePane() orelse return;
     const current = pane.selection.currentIndex();
     if (current.isValid()) openSelected(pane, current);
 }
 
 fn onCtxPlay(_: QAction) callconv(.c) void {
-    const pane = app.context_pane orelse return;
+    const pane = activePane() orelse return;
     var audio_paths = collectSelectedAudioPaths(pane) catch return;
     defer freePathList(&audio_paths);
 
@@ -5316,7 +5369,7 @@ fn onCtxPlay(_: QAction) callconv(.c) void {
 }
 
 fn onCtxAddToPlaylist(_: QAction) callconv(.c) void {
-    const pane = app.context_pane orelse return;
+    const pane = activePane() orelse return;
     var audio_paths = collectSelectedAudioPaths(pane) catch return;
     defer freePathList(&audio_paths);
 
@@ -5341,7 +5394,7 @@ fn onCtxAddToPlaylist(_: QAction) callconv(.c) void {
 }
 
 fn onCtxAddToPlaces(_: QAction) callconv(.c) void {
-    const pane = app.context_pane orelse return;
+    const pane = activePane() orelse return;
 
     const rows = pane.selection.selectedRows(app.gpa);
     defer app.gpa.free(rows);
@@ -5750,10 +5803,8 @@ fn onFocusChanged(_: QApplication, _: QWidget, now: QWidget) callconv(.c) void {
 fn onTabChanged(_: QTabWidget, index: i32) callconv(.c) void {
     if (app.tabs_updating) return;
     if (index < 0) return;
-    const pos: usize = @intCast(index);
-    if (pos >= app.tabs_list.items.len) return;
 
-    const tab = app.tabs_list.items[pos];
+    const tab = tabForIndex(index) orelse return;
     const pane = tab.panes[tab.active] orelse tab.panes[0] orelse return;
     setActivePane(pane);
 }
@@ -5938,7 +5989,11 @@ fn userShell() []const u8 {
 
 fn terminalWorkingDirectory() []const u8 {
     if (activePane()) |pane| {
-        if (pane.current_path) |path| return path;
+        if (pane.current_path) |path| {
+            // Trash is a pseudo-URI, not a directory the shell can enter.
+            if (!file_ops.isTrashLocation(path)) return path;
+            return homePath();
+        }
     }
     if (std.c.getenv("HOME")) |raw| {
         const home = std.mem.span(raw);

@@ -296,6 +296,7 @@ pub const BuildJob = struct {
     failed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     cancel: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     active_db: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    db_mutex: std.Io.Mutex = .init,
 
     thread: ?std.Thread = null,
 
@@ -340,6 +341,8 @@ pub const BuildJob = struct {
 
     pub fn requestCancel(self: *BuildJob) void {
         self.cancel.store(true, .release);
+        self.db_mutex.lockUncancelable(self.io);
+        defer self.db_mutex.unlock(self.io);
         const address = self.active_db.load(.acquire);
         if (address != 0) c.sqlite3_interrupt(@ptrFromInt(address));
     }
@@ -378,8 +381,12 @@ pub const BuildJob = struct {
 
     fn build(self: *BuildJob) !void {
         const db = try openDatabase(self.gpa, self.db_path, open_flags_write);
+        self.db_mutex.lockUncancelable(self.io);
         self.active_db.store(@intFromPtr(db), .release);
+        self.db_mutex.unlock(self.io);
         defer {
+            self.db_mutex.lockUncancelable(self.io);
+            defer self.db_mutex.unlock(self.io);
             self.active_db.store(0, .release);
             _ = c.sqlite3_close(db);
         }

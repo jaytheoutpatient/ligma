@@ -294,8 +294,9 @@ pub const PlayerPanel = struct {
         const duration = engine.duration();
         if (target < 0) target = 0;
         if (duration > 0 and target > duration) target = duration;
+        target = std.math.clamp(target, 0, @as(i64, std.math.maxInt(i32)));
         engine.setPosition(target);
-        self.seek_slider.setValue(@intCast(@max(target, 0)));
+        self.seek_slider.setValue(@intCast(target));
         self.updateTime();
         ligma_mpris_seeked();
     }
@@ -305,8 +306,9 @@ pub const PlayerPanel = struct {
         var target: i64 = @divTrunc(@max(microseconds, 0), 1000);
         const duration = engine.duration();
         if (duration > 0 and target > duration) target = duration;
+        target = std.math.clamp(target, 0, @as(i64, std.math.maxInt(i32)));
         engine.setPosition(target);
-        self.seek_slider.setValue(@intCast(@max(target, 0)));
+        self.seek_slider.setValue(@intCast(target));
         self.updateTime();
         ligma_mpris_seeked();
     }
@@ -789,10 +791,18 @@ pub const PlayerPanel = struct {
     }
 
     fn handleEngineError(self: *PlayerPanel) void {
-        const detail = if (self.engine) |engine|
-            if (engine.readError()) |error_text| error_text.slice() else "unknown audio error"
-        else
-            "audio engine unavailable";
+        var detail_buffer: [768]u8 = undefined;
+        var detail: []const u8 = "unknown audio error";
+        if (self.engine) |engine| {
+            if (engine.readError()) |error_text| {
+                const text = error_text.slice();
+                const length = @min(text.len, detail_buffer.len);
+                @memcpy(detail_buffer[0..length], text[0..length]);
+                detail = detail_buffer[0..length];
+            }
+        } else {
+            detail = "audio engine unavailable";
+        }
         var buffer: [1024]u8 = undefined;
         const text = std.fmt.bufPrint(
             &buffer,

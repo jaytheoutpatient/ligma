@@ -306,6 +306,22 @@ fn commit() void {
             ui.gpa.dupe(u8, terminal_text) catch &.{};
     }
 
+    const editor_custom = ui.text_editor_custom.text(ui.gpa);
+    defer ui.gpa.free(editor_custom);
+    const editor_value: []const u8 = switch (ui.text_editor.currentIndex()) {
+        1 => "nvim",
+        2 => "vim",
+        3 => std.mem.trim(u8, editor_custom, " \t\r\n"),
+        else => "",
+    };
+    if (!std.mem.eql(u8, editor_value, s.text_editor)) {
+        if (s.text_editor.len > 0) ui.gpa.free(s.text_editor);
+        s.text_editor = if (editor_value.len == 0)
+            &.{}
+        else
+            ui.gpa.dupe(u8, editor_value) catch &.{};
+    }
+
     s.background_opacity = @as(f64, @floatFromInt(ui.opacity.value())) / 100.0;
     s.corner_radius_scale = ui.corner.value();
     s.compact_menus = ui.compact_menus.isChecked();
